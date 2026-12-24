@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         淘宝采购清单 · 仅导出勾选项
 // @namespace    local.cart.purchase
-// @version      1.3.0
+// @version      1.4.0
 // @updateURL    https://raw.githubusercontent.com/happpyj/lab/userscripts/TaobaoCart.user.js
 // @downloadURL  https://raw.githubusercontent.com/happpyj/lab/userscripts/TaobaoCart.user.js
-// @description  预览已勾选的购物车商品，在本地生成带型号链接的 Excel。
+// @description  刷新后恢复勾选，预览已勾选的购物车商品，在本地生成带型号链接的 Excel。
 // @match        https://*.taobao.com/*
 // @match        https://*.tmall.com/*
 // @sandbox      DOM
@@ -66,7 +66,7 @@ function unitPrice(row){
 }
 function subtotal(q,p){return q&&p!==''?Math.round(Math.round(p*10000)*q/100)/100:''}
 
-function read(){
+function read(visit){
  const items=[],seen=new Set();let skipped=0;
  for(const p of all(document,'a[href]').map(product).filter(Boolean)){
  let row=p.a.parentElement;
@@ -77,7 +77,7 @@ function read(){
  }
  if(!row||row===document.body||!row.getClientRects().length)continue;
  seen.add(row);
- if(!selected(row))continue;
+ if(!visit&&!selected(row))continue;
  const links=all(row,'a[href]').map(product).filter(Boolean);
  const q=all(row,qtySel).map(e=>digits(e.value||e.getAttribute('aria-valuenow')||txt(e))).filter(Boolean);
  if(links.some(l=>l.id!==p.id)||all(row,'input[type=checkbox]').length>1||all(row,'input').filter(i=>i.matches(qtySel)&&digits(i.value)).length>1||new Set(q).size>1||row.querySelector('[class*="shopHeader" i],.shop-info')){skipped++;continue}
@@ -89,6 +89,10 @@ function read(){
  const url=p.base+(sku?'&skuId='+sku:'');
  const title=links.flatMap(l=>[txt(l.a),l.a.title,l.a.querySelector('img')?.alt]).filter(Boolean).sort((a,b)=>b.length-a.length)[0]||txt(row.querySelector('[class*="title" i]'))||'商品 '+p.id;
  const spec=[...new Set(all(row,specSel).filter(e=>!e.parentElement.closest(specSel)||!row.contains(e.parentElement.closest(specSel))).map(txt).filter(Boolean))].join(' / ').replace(/修改$/,'')||'待核对';
+ if(visit){
+  if(skus.size<=1&&(sku||spec!=='待核对'))visit(row,p.id+':'+(sku?'sku:'+sku:'spec:'+spec.trim().replace(/\s+/g,' ')));
+  continue;
+ }
  let shop='';
  for(let e=row;e&&e!==document.body;e=e.parentElement){
  const names=[...new Set(all(e,'.shop-name,[class*="shopName" i],[class*="shop-name" i],a[href*="shop.taobao.com"],a[href*=".tmall.com/shop/"]').map(txt).filter(Boolean))];
@@ -156,7 +160,7 @@ table{min-width:870px}td:last-child{width:25%}tr.custom{background:#ffe699}texta
 textarea{width:100%;min-height:64px;resize:vertical}input[type=number]{width:92px}input.missing{border-color:#c44;background:#fff3ef}small{display:block;color:#556578}input[type=checkbox]{width:19px;height:19px;accent-color:#10616a}
 footer{text-align:right;margin-top:18px}footer button:first-child{margin-right:10px;background:#e5eef0;color:#173842}
 `);
-const btn=add(root,'button','导出勾选商品 · 1.3'),dlg=add(root,'dialog');btn.id='export';
+const btn=add(root,'button','导出勾选商品 · 1.4'),dlg=add(root,'dialog');btn.id='export';
 function preview(){
  if(dlg.open)return;
  const {items,skipped}=read();
@@ -209,21 +213,93 @@ function preview(){
  dlg.showModal();
 }
 function openList(){
- try{mount();preview()}catch(e){alert('淘宝采购清单 1.3 打开失败：'+e.message)}
+ try{mount();preview()}catch(e){alert('淘宝采购清单 1.4 打开失败：'+e.message)}
 }
 btn.onclick=openList;
 function status(){
  const n=all(document,'a[href]').filter(product).length;
- alert('淘宝采购清单 1.3 已启动\n商品链接数（含重复）：'+n+'\n勾选框候选元素：'+all(document,boxes).length+'\n已识别勾选行：'+read().items.length+'\n以上仅统计当前页面已加载的内容。');
+ alert('淘宝采购清单 1.4 已启动\n商品链接数（含重复）：'+n+'\n勾选框候选元素：'+all(document,boxes).length+'\n已识别勾选行：'+read().items.length+'\n以上仅统计当前页面已加载的内容。');
 }
 if(typeof GM_registerMenuCommand==='function'){
- GM_registerMenuCommand('打开采购清单 1.3',openList);
- GM_registerMenuCommand('检查脚本状态 1.3',status);
+ GM_registerMenuCommand('打开采购清单 1.4',openList);
+ GM_registerMenuCommand('检查脚本状态 1.4',status);
 }
-function refresh(){
+// Remember the current tab's selection only across a reload.
+function cartPage(){
  const u=window.location;
- const cart=/cart/i.test(u.hostname+u.pathname+u.hash.split('?')[0])||/购物车/.test(document.title.slice(0,16));
- if(cart)mount();
+ return /cart/i.test(u.hostname+u.pathname+u.hash.split('?')[0])||/购物车/.test(document.title.slice(0,16));
+}
+function choiceControl(row){
+ const list=all(row,boxes).filter(e=>!e.closest('[hidden],[aria-hidden=true],[aria-disabled=true],[inert],[class*="shopCheck" i],[class*="selectAll" i],[class*="disabled" i]'));
+ const native=list.filter(e=>e.type==='checkbox'), aria=list.filter(e=>e.hasAttribute('aria-checked'));
+ const candidates=native.length?native:aria.length?aria:list.filter(e=>!list.some(o=>o!==e&&o.contains(e)));
+ if(candidates.length!==1)return;
+ const el=candidates[0];
+ if(el.matches(':disabled')||el.indeterminate||el.getAttribute('aria-checked')==='mixed'||el.closest('a[href]')||el.querySelector('a[href]')||typeof el.click!=='function')return;
+ if(el.tagName==='BUTTON'&&el.form&&el.type!=='button')return;
+ return el;
+}
+function choices(){
+ const map=new Map();
+ read((row,key)=>{
+  const el=choiceControl(row);
+  map.set(key,map.has(key)||!el?null:{el,on:selected(row)});
+ });
+ return map;
+}
+function rememberChecks(){
+ const storeKey='local.cart.purchase.reload.v1', path=window.location.pathname;
+ let pending=new Set(), attempted=new Set(), timer, stopped=false;
+ try{
+  const raw=window.sessionStorage.getItem(storeKey);
+  window.sessionStorage.removeItem(storeKey);
+  if(raw&&cartPage()&&window.performance.getEntriesByType?.('navigation')[0]?.type==='reload'){
+   const rec=JSON.parse(raw);
+   if(rec.path===path&&Date.now()-rec.time<120000&&Array.isArray(rec.keys))pending=new Set(rec.keys);
+  }
+ }catch{}
+ function stop(){
+  stopped=true;window.clearTimeout(timer);pending.clear();btn.textContent='导出勾选商品 · 1.4';
+ }
+ window.addEventListener('pagehide',()=>{
+  try{
+   if(!cartPage())return;
+   const keys=new Set(pending);
+   for(const [key,item] of choices()){
+    if(item?.on)keys.add(key);
+    else if(!item||!pending.has(key))keys.delete(key);
+   }
+   window.sessionStorage.setItem(storeKey,JSON.stringify({path:window.location.pathname,time:Date.now(),keys:[...keys]}));
+  }catch{}
+  finally{stop()}
+ });
+ if(!pending.size)return;
+ function manual(e){
+  if(!e.isTrusted||stopped)return;
+  if(e.composedPath().includes(host)||e.target.closest?.(boxes+',label')||e.key===' '||e.key==='Enter')stop();
+ }
+ for(const name of ['pointerdown','click','keydown'])window.addEventListener(name,manual,true);
+ const deadline=Date.now()+90000;
+ function restore(){
+  if(stopped||dlg.open||!cartPage()||window.location.pathname!==path||Date.now()>deadline)return stop();
+  const current=choices();
+  for(const key of pending)if(current.get(key)?.on)pending.delete(key);
+  if(!pending.size)return stop();
+  btn.textContent='恢复勾选中 · 剩余 '+pending.size;
+  for(const key of pending){
+   const item=current.get(key);
+   if(!item||attempted.has(key))continue;
+   attempted.add(key);
+   item.el.click();
+   break;
+  }
+  timer=window.setTimeout(restore,650);
+ }
+ timer=window.setTimeout(restore,1000);
+}
+rememberChecks();
+function refresh(){
+ if(cartPage())mount();
  else if(!dlg.open)host.remove();
 }
 refresh();
