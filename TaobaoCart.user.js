@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         淘宝采购清单 · 仅导出勾选项
 // @namespace    local.cart.purchase
-// @version      1.5.0
+// @version      1.6.0
 // @updateURL    https://raw.githubusercontent.com/happpyj/lab/userscripts/TaobaoCart.user.js
 // @downloadURL  https://raw.githubusercontent.com/happpyj/lab/userscripts/TaobaoCart.user.js
-// @description  优先采用优惠后预估单价，刷新后恢复勾选，预览已勾选的购物车商品，在本地生成带型号链接的 Excel。
+// @description  优先采用优惠后预估单价，刷新后自动滚动加载并恢复勾选，预览已勾选的购物车商品，在本地生成带型号链接的 Excel。
 // @match        https://*.taobao.com/*
 // @match        https://*.tmall.com/*
 // @sandbox      DOM
@@ -169,13 +169,13 @@ button:hover{background:#084752}button:disabled{opacity:.4;cursor:default}
 #export{position:fixed;right:24px;bottom:128px;z-index:2147483646;box-shadow:0 3px 15px #1234}
 dialog{width:min(1250px,92vw);padding:24px;border:none;border-radius:16px;color:#173842}
 dialog::backdrop{background:#07242d77}h2{margin:0}section{max-height:53vh;overflow:auto}
-table{font:14px/1.5 system-ui;border-collapse:collapse;width:100%}th,td{text-align:left;padding:9px;border-bottom:1px solid #dae6e9;overflow-wrap:anywhere}
+table{font:14px/1.6 system-ui;border-collapse:collapse;width:100%}th,td{text-align:left;padding:9px;border-bottom:1px solid #dae6e9;overflow-wrap:anywhere}
 th{position:sticky;top:0;background:#eaf3f4}td:first-child{width:24%}td:nth-child(2){width:21%}a{color:#006aa1}
 table{min-width:870px}td:last-child{width:25%}tr.custom{background:#ffe699}textarea,input{font:inherit;border:1px solid #b7cbd0;border-radius:5px;padding:5px;box-sizing:border-box}
 textarea{width:100%;min-height:64px;resize:vertical}input[type=number]{width:92px}input.missing{border-color:#c44;background:#fff3ef}small{display:block;color:#556578}input[type=checkbox]{width:19px;height:19px;accent-color:#10616a}
 footer{text-align:right;margin-top:18px}footer button:first-child{margin-right:10px;background:#e5eef0;color:#173842}
 `);
-const btn=add(root,'button','导出勾选商品 · 1.5'),dlg=add(root,'dialog');btn.id='export';
+const btn=add(root,'button','导出勾选商品 · 1.6'),dlg=add(root,'dialog');btn.id='export';
 function preview(){
  if(dlg.open)return;
  const {items,skipped}=read();
@@ -228,16 +228,16 @@ function preview(){
  dlg.showModal();
 }
 function openList(){
- try{mount();preview()}catch(e){alert('淘宝采购清单 1.5 打开失败：'+e.message)}
+ try{mount();preview()}catch(e){alert('淘宝采购清单 1.6 打开失败：'+e.message)}
 }
 btn.onclick=openList;
 function status(){
  const n=all(document,'a[href]').filter(product).length;
- alert('淘宝采购清单 1.5 已启动\n商品链接数（含重复）：'+n+'\n勾选框候选元素：'+all(document,boxes).length+'\n已识别勾选行：'+read().items.length+'\n以上仅统计当前页面已加载的内容。');
+ alert('淘宝采购清单 1.6 已启动\n商品链接数（含重复）：'+n+'\n勾选框候选元素：'+all(document,boxes).length+'\n已识别勾选行：'+read().items.length+'\n以上仅统计当前页面已加载的内容。');
 }
 if(typeof GM_registerMenuCommand==='function'){
- GM_registerMenuCommand('打开采购清单 1.5',openList);
- GM_registerMenuCommand('检查脚本状态 1.5',status);
+ GM_registerMenuCommand('打开采购清单 1.6',openList);
+ GM_registerMenuCommand('检查脚本状态 1.6',status);
 }
 // Remember the current tab's selection only across a reload.
 function cartPage(){
@@ -262,53 +262,103 @@ function choices(){
  });
  return map;
 }
+function cartScroller(map){
+ const page=document.scrollingElement||document.documentElement;
+ for(const item of map.values()){
+  if(!item)continue;
+  for(let p=item.el.parentElement;p&&p!==document.body&&p!==page;p=p.parentElement){
+   if(p.clientHeight>=160&&/auto|scroll|overlay/.test(window.getComputedStyle(p).overflowY))return p;
+  }
+  break;
+ }
+ return page;
+}
 function rememberChecks(){
  const storeKey='local.cart.purchase.reload.v1', path=window.location.pathname;
- let pending=new Set(), attempted=new Set(), timer, stopped=false;
+ let previousTop, pending=new Set(), attempted=new Set(), timer, stopped=false;
  try{
   const raw=window.sessionStorage.getItem(storeKey);
   window.sessionStorage.removeItem(storeKey);
   if(raw&&cartPage()&&window.performance.getEntriesByType?.('navigation')[0]?.type==='reload'){
    const rec=JSON.parse(raw);
-   if(rec.path===path&&Date.now()-rec.time<120000&&Array.isArray(rec.keys))pending=new Set(rec.keys);
+   if(rec.path===path&&Date.now()-rec.time<120000&&Array.isArray(rec.keys)){pending=new Set(rec.keys);if(Number.isFinite(rec.top))previousTop=rec.top}
   }
  }catch{}
- function stop(){
-  stopped=true;window.clearTimeout(timer);pending.clear();btn.textContent='导出勾选商品 · 1.5';
+ let scroller, startTop, bottomSince, nudged, lastSize, lastCount, moved=false;
+ function jump(y){
+  if(scroller.scrollTo)scroller.scrollTo({top:y,behavior:'instant'});
+  else scroller.scrollTop=y;
+ }
+ function stop(finish=false){
+  if(stopped)return;
+  if(finish&&scroller?.isConnected&&(moved||previousTop!=null))jump(previousTop??startTop);
+  const missing=pending.size;
+  stopped=true;window.clearTimeout(timer);pending.clear();btn.textContent=finish&&missing?'导出勾选商品 · '+missing+' 项未恢复':'导出勾选商品 · 1.6';
  }
  window.addEventListener('pagehide',()=>{
   try{
    if(!cartPage())return;
    const keys=new Set(pending);
-   for(const [key,item] of choices()){
+   const visible=choices();
+   const top=moved&&!stopped?(previousTop??startTop):cartScroller(visible).scrollTop;
+   for(const [key,item] of visible){
     if(item?.on)keys.add(key);
     else if(!item||!pending.has(key))keys.delete(key);
    }
-   window.sessionStorage.setItem(storeKey,JSON.stringify({path:window.location.pathname,time:Date.now(),keys:[...keys]}));
+   window.sessionStorage.setItem(storeKey,JSON.stringify({top,path:window.location.pathname,time:Date.now(),keys:[...keys]}));
   }catch{}
   finally{stop()}
  });
  if(!pending.size)return;
  function manual(e){
   if(!e.isTrusted||stopped)return;
-  if(e.composedPath().includes(host)||e.target.closest?.(boxes+',label')||e.key===' '||e.key==='Enter')stop();
+  if(e.type!=='keydown'||['Escape',' ','Enter','Home','End','PageDown','PageUp','ArrowUp','ArrowDown'].includes(e.key))stop();
  }
- for(const name of ['pointerdown','click','keydown'])window.addEventListener(name,manual,true);
- const deadline=Date.now()+90000;
+ for(const name of ['pointerdown','click','keydown','wheel','touchstart'])window.addEventListener(name,manual,{capture:true,passive:true});
+ const deadline=Date.now()+120000+pending.size*2500;
  function restore(){
-  if(stopped||dlg.open||!cartPage()||window.location.pathname!==path||Date.now()>deadline)return stop();
+  if(stopped||dlg.open||!cartPage()||window.location.pathname!==path)return stop();
   const current=choices();
   for(const key of pending)if(current.get(key)?.on)pending.delete(key);
-  if(!pending.size)return stop();
+  if(!pending.size||Date.now()>deadline)return stop(true);
   btn.textContent='恢复勾选中 · 剩余 '+pending.size;
   for(const key of pending){
    const item=current.get(key);
    if(!item||attempted.has(key))continue;
    attempted.add(key);
+   bottomSince=null;
    item.el.click();
-   break;
+   timer=window.setTimeout(restore,650);
+   return;
   }
-  timer=window.setTimeout(restore,650);
+  // Let the cart mount before looking for a nested scroll container.
+  if(!current.size&&!scroller){
+   timer=window.setTimeout(restore,600);
+   return;
+  }
+  if(!scroller?.isConnected){
+   scroller=cartScroller(current);
+   startTop=scroller.scrollTop;
+   bottomSince=null;
+  }
+  const height=scroller.clientHeight||window.innerHeight;
+  const max=Math.max(0,scroller.scrollHeight-height);
+  if(lastSize!==max||lastCount!==current.size)bottomSince=null;
+  lastSize=max;lastCount=current.size;
+  if(!moved&&scroller.scrollTop>1){
+   jump(0);moved=true;
+  }else if(scroller.scrollTop<max-1){
+   moved=true;
+   jump(Math.min(max,scroller.scrollTop+Math.ceil(height*0.8)));
+  }else{
+   if(bottomSince==null){bottomSince=Date.now();nudged=false}
+   if(Date.now()-bottomSince>=12000)return stop(true);
+   // Re-enter the lazy-load threshold if the page opened at the bottom.
+   if(!nudged&&max>0&&Date.now()-bottomSince>2500&&scroller.scrollTop>=max-1){
+    nudged=true;moved=true;jump(Math.max(0,max-Math.min(height/2,300)));
+   }
+  }
+  timer=window.setTimeout(restore,500);
  }
  timer=window.setTimeout(restore,1000);
 }
