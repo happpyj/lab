@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         淘宝采购清单 · 仅导出勾选项
 // @namespace    local.cart.purchase
-// @version      1.4.0
+// @version      1.5.0
 // @updateURL    https://raw.githubusercontent.com/happpyj/lab/userscripts/TaobaoCart.user.js
 // @downloadURL  https://raw.githubusercontent.com/happpyj/lab/userscripts/TaobaoCart.user.js
-// @description  刷新后恢复勾选，预览已勾选的购物车商品，在本地生成带型号链接的 Excel。
+// @description  优先采用优惠后预估单价，刷新后恢复勾选，预览已勾选的购物车商品，在本地生成带型号链接的 Excel。
 // @match        https://*.taobao.com/*
 // @match        https://*.tmall.com/*
 // @sandbox      DOM
@@ -45,6 +45,21 @@ function unitPrice(row){
  function clean(e){
  if(e.matches(ignore)||hidden(e))return ' ';
  return [...e.childNodes].map(n=>n.nodeType===3?n.nodeValue:n.nodeType===1?clean(n):'').join('');
+ }
+ // The cart may render the label, currency and decimal in separate siblings.
+ // Only use an amount immediately following a visible unit-price label.
+ const promo=/(?:优惠后|优惠价|券后|到手|预估价|折后价)/;
+ const compact=s=>s.replace(/[\s,，\u200b]/g,'').replace(/．/g,'.');
+ if(promo.test(compact(row.textContent))){
+  const text=compact([...row.childNodes].map(n=>n.nodeType===3?n.nodeValue:
+   n.nodeType===1&&!n.matches('a[href*="item.htm"],script,style,'+specSel)?clean(n):'').join(''));
+  const matches=new Set();
+  const labeled=/(?:店铺|跨店|平台|商品)?(?:预估|预计)?(?:优惠后|券后|折后价|优惠价|到手价?|预估价)(?:预估|预计)?(?:到手价?|单价|价格|价)?[:：]?[¥￥]?(\d+(?:\.\d{1,4})?)(?![\d.]|[-~～至]|折|%|件起)/g;
+  for(const m of text.matchAll(labeled)){
+   if(/(?:合计|小计|总价|共计|共省|已省|运费)[:：]?$/.test(text.slice(0,m.index)))continue;
+   matches.add(Number(m[1]));
+  }
+  if(matches.size)return matches.size===1?[...matches][0]:'';
  }
  for(const sel of [current,priceSel]){
  const values=new Set();
@@ -160,13 +175,13 @@ table{min-width:870px}td:last-child{width:25%}tr.custom{background:#ffe699}texta
 textarea{width:100%;min-height:64px;resize:vertical}input[type=number]{width:92px}input.missing{border-color:#c44;background:#fff3ef}small{display:block;color:#556578}input[type=checkbox]{width:19px;height:19px;accent-color:#10616a}
 footer{text-align:right;margin-top:18px}footer button:first-child{margin-right:10px;background:#e5eef0;color:#173842}
 `);
-const btn=add(root,'button','导出勾选商品 · 1.4'),dlg=add(root,'dialog');btn.id='export';
+const btn=add(root,'button','导出勾选商品 · 1.5'),dlg=add(root,'dialog');btn.id='export';
 function preview(){
  if(dlg.open)return;
  const {items,skipped}=read();
  dlg.replaceChildren();
  add(dlg,'h2','采购清单预览 · '+items.length+' 行');
- add(dlg,'p',(skipped?'已跳过 '+skipped+' 个无法区分的区域。':'')+(items.length?'请与购物车逐行核对。空白表示未识别，价格未计跨店优惠及运费。点击链接可核对型号。':'没有识别到勾选商品。请勾选商品并滚动加载后重试。'));
+ add(dlg,'p',(skipped?'已跳过 '+skipped+' 个无法区分的区域。':'')+(items.length?'请与购物车逐行核对。优先采用页面显示的优惠后预估单价，空白可手填。实际金额以结算页为准。点击链接可核对型号。':'没有识别到勾选商品。请勾选商品并滚动加载后重试。'));
  const snapshot=JSON.stringify(items);
  const notice=add(dlg,'p','勾选定制后整行标黄。定制与备注按商品型号自动保存，单价修改仅本次有效。');
  const table=add(add(dlg,'section'),'table'),head=add(table,'tr');
@@ -213,16 +228,16 @@ function preview(){
  dlg.showModal();
 }
 function openList(){
- try{mount();preview()}catch(e){alert('淘宝采购清单 1.4 打开失败：'+e.message)}
+ try{mount();preview()}catch(e){alert('淘宝采购清单 1.5 打开失败：'+e.message)}
 }
 btn.onclick=openList;
 function status(){
  const n=all(document,'a[href]').filter(product).length;
- alert('淘宝采购清单 1.4 已启动\n商品链接数（含重复）：'+n+'\n勾选框候选元素：'+all(document,boxes).length+'\n已识别勾选行：'+read().items.length+'\n以上仅统计当前页面已加载的内容。');
+ alert('淘宝采购清单 1.5 已启动\n商品链接数（含重复）：'+n+'\n勾选框候选元素：'+all(document,boxes).length+'\n已识别勾选行：'+read().items.length+'\n以上仅统计当前页面已加载的内容。');
 }
 if(typeof GM_registerMenuCommand==='function'){
- GM_registerMenuCommand('打开采购清单 1.4',openList);
- GM_registerMenuCommand('检查脚本状态 1.4',status);
+ GM_registerMenuCommand('打开采购清单 1.5',openList);
+ GM_registerMenuCommand('检查脚本状态 1.5',status);
 }
 // Remember the current tab's selection only across a reload.
 function cartPage(){
@@ -259,7 +274,7 @@ function rememberChecks(){
   }
  }catch{}
  function stop(){
-  stopped=true;window.clearTimeout(timer);pending.clear();btn.textContent='导出勾选商品 · 1.4';
+  stopped=true;window.clearTimeout(timer);pending.clear();btn.textContent='导出勾选商品 · 1.5';
  }
  window.addEventListener('pagehide',()=>{
   try{
